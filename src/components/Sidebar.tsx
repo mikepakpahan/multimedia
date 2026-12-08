@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   Wand2,
   Subtitles,
+  AudioLines,
 } from 'lucide-react';
 import { YouTubeIcon } from './icons/YouTubeIcon';
 import { TabType, EngineStatus } from '../types';
@@ -69,6 +70,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Audio Converter',
           icon: Music,
           color: 'text-purple-500',
+        },
+        {
+          id: 'stems' as TabType,
+          label: 'Pemisah Instrumen',
+          icon: AudioLines,
+          badge: 'AI Mixer',
+          color: 'text-violet-500',
         },
       ],
     },

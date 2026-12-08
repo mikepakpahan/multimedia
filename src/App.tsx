@@ -8,12 +8,13 @@ import { DashboardTab } from './components/tabs/DashboardTab';
 import { YouTubeTab } from './components/tabs/YouTubeTab';
 import { VideoTab } from './components/tabs/VideoTab';
 import { AudioTab } from './components/tabs/AudioTab';
+import { StemMixerTab } from './components/tabs/StemMixerTab';
 import { ImageTab } from './components/tabs/ImageTab';
 import { BgRemoverTab } from './components/tabs/BgRemoverTab';
 import { TranscribeTab } from './components/tabs/TranscribeTab';
 import { PdfTab } from './components/tabs/PdfTab';
 import { SettingsTab } from './components/tabs/SettingsTab';
-import { TabType, EngineStatus, MediaTask, YouTubeMetadata, ProgressPayload, TranscriptionResult } from './types';
+import { TabType, EngineStatus, MediaTask, YouTubeMetadata, ProgressPayload, TranscriptionResult, StemSeparationResult } from './types';
 import './App.css';
 
 export function App() {
@@ -30,6 +31,11 @@ export function App() {
   const [transcribeProgress, setTranscribeProgress] = useState<number>(0);
   const [transcribeMessage, setTranscribeMessage] = useState<string>('');
   const [transcribeError, setTranscribeError] = useState<string | null>(null);
+  const [stemResult, setStemResult] = useState<StemSeparationResult | null>(null);
+  const [isSeparatingStems, setIsSeparatingStems] = useState<boolean>(false);
+  const [stemProgress, setStemProgress] = useState<number>(0);
+  const [stemMessage, setStemMessage] = useState<string>('');
+  const [stemError, setStemError] = useState<string | null>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('mm_sidebar_collapsed') === 'true';
   });
@@ -81,6 +87,17 @@ export function App() {
           setTranscribeError(payload.message || 'Gagal memproses transkripsi video.');
         }
       }
+      if (payload.task_id.startsWith('stem-')) {
+        setStemProgress(Math.round(payload.progress));
+        if (payload.message) setStemMessage(payload.message);
+        if (payload.status === 'completed') {
+          setIsSeparatingStems(false);
+          setStemError(null);
+        } else if (payload.status === 'failed') {
+          setIsSeparatingStems(false);
+          setStemError(payload.message || 'Gagal memisahkan instrumen audio.');
+        }
+      }
       setTasks((prev) =>
         prev.map((task) => {
           if (task.id === payload.task_id) {
@@ -104,9 +121,16 @@ export function App() {
       setIsTranscribing(false);
     });
 
+    const unlistenStemResultPromise = listen<StemSeparationResult>('stem-separation-result', (event) => {
+      setStemResult(event.payload);
+      setIsSeparatingStems(false);
+      setStemError(null);
+    });
+
     return () => {
       unlistenProgressPromise.then((unlisten) => unlisten());
       unlistenResultPromise.then((unlisten) => unlisten());
+      unlistenStemResultPromise.then((unlisten) => unlisten());
     };
   }, []);
 
@@ -344,6 +368,47 @@ export function App() {
     }
   };
 
+  const handleStartStemSeparation = async (
+    filePath: string,
+    model: 'htdemucs_6s' | 'htdemucs'
+  ) => {
+    const filename = filePath.split('\\').pop()?.split('/').pop() || filePath;
+    const taskId = `stem-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+
+    setIsSeparatingStems(true);
+    setStemProgress(2);
+    setStemMessage('Menyiapkan AI Pemisah Instrumen...');
+    setStemError(null);
+
+    const newTask: MediaTask = {
+      id: taskId,
+      name: `Stem AI: ${filename}`,
+      type: 'stems',
+      status: 'processing',
+      progress: 2,
+      targetFormat: model === 'htdemucs_6s' ? '6-STEM' : '4-STEM',
+      createdAt: Date.now(),
+    };
+
+    setTasks((prev) => [newTask, ...prev]);
+
+    try {
+      await invoke('start_stem_separation', {
+        taskId,
+        inputPath: filePath,
+        model,
+      });
+    } catch (err) {
+      setIsSeparatingStems(false);
+      setStemError(String(err));
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId ? { ...t, status: 'failed', error: String(err) } : t
+        )
+      );
+    }
+  };
+
   const handleStartPdfToDocx = async (filePath: string) => {
     const filename = filePath.split('\\').pop()?.split('/').pop() || filePath;
     const taskId = `pdf-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
@@ -531,6 +596,19 @@ export function App() {
               outputDir={outputDir}
               engineStatus={engineStatus}
               onStartConversion={handleStartAudioConversion}
+            />
+          )}
+
+          {activeTab === 'stems' && (
+            <StemMixerTab
+              outputDir={outputDir}
+              onStartSeparation={handleStartStemSeparation}
+              activeResult={stemResult}
+              onClearResult={() => setStemResult(null)}
+              isProcessing={isSeparatingStems}
+              currentProgress={stemProgress}
+              currentMessage={stemMessage}
+              errorMessage={stemError}
             />
           )}
 

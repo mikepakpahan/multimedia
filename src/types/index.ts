@@ -1,4 +1,4 @@
-export type TabType = 'dashboard' | 'youtube' | 'video' | 'audio' | 'transcribe' | 'image' | 'bgremover' | 'pdf' | 'settings';
+export type TabType = 'dashboard' | 'youtube' | 'video' | 'audio' | 'stems' | 'transcribe' | 'image' | 'bgremover' | 'pdf' | 'settings';
 
 export interface EngineStatus {
   ffmpeg_installed: boolean;
@@ -30,7 +30,7 @@ export interface ProgressPayload {
 export interface MediaTask {
   id: string;
   name: string;
-  type: 'youtube' | 'video' | 'audio' | 'image' | 'pdf' | 'bgremover' | 'transcribe';
+  type: 'youtube' | 'video' | 'audio' | 'stems' | 'image' | 'pdf' | 'bgremover' | 'transcribe';
   status: 'pending' | 'processing' | 'completed' | 'failed';
   progress: number; // 0 - 100
   targetFormat: string;
@@ -63,4 +63,31 @@ export interface TranscriptionResult {
   full_text: string;
   segments: TranscriptSegment[];
   exported_files?: ExportedFiles;
+}
+
+export interface StemEngineStatus {
+  ready: boolean;
+  gpu_available: boolean;
+  gpu_name: string | null;
+  missing_packages: string[];
+}
+
+export interface StemTrackInfo {
+  id: string;
+  name: string;
+  label: string;
+  file_path: string;
+  peaks: number[];
+}
+
+export interface StemSeparationResult {
+  task_id: string;
+  title: string;
+  input_path: string;
+  session_dir: string;
+  model: string;
+  device_used: string;
+  duration: number;
+  sample_rate: number;
+  stems: StemTrackInfo[];
 }
