@@ -29,16 +29,20 @@ import {
   AlertCircle,
   SlidersHorizontal,
   Layers,
+  Library,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { StemEngineStatus, StemSeparationResult, StemTrackInfo } from '../../types';
+import { StemEngineStatus, StemModelMode, StemSeparationResult, StemTrackInfo } from '../../types';
+import { ChordStudioPanel } from '../ChordStudioPanel';
 
 interface StemMixerTabProps {
   outputDir: string;
-  onStartSeparation: (filePath: string, model: 'htdemucs_6s' | 'htdemucs') => void;
+  onStartSeparation: (filePath: string, model: StemModelMode) => void;
   activeResult: StemSeparationResult | null;
   onClearResult: () => void;
+  onOpenLibrary: () => void;
+  savedProjectsCount: number;
   isProcessing: boolean;
   currentProgress: number;
   currentMessage: string;
@@ -66,6 +70,16 @@ const STEM_STYLES: Record<string, StemVisualConfig> = {
     barColorPlayed: '#f43f5e',
     sliderAccent: 'accent-rose-500',
     meterGradient: 'from-rose-400 to-rose-600',
+  },
+  instrumental: {
+    icon: Music,
+    accentBg: 'bg-teal-500/12 dark:bg-teal-500/20',
+    accentText: 'text-teal-600 dark:text-teal-400',
+    accentBorder: 'border-teal-500/25',
+    barColor: 'rgba(20, 184, 166, 0.28)',
+    barColorPlayed: '#14b8a6',
+    sliderAccent: 'accent-teal-500',
+    meterGradient: 'from-teal-400 to-teal-600',
   },
   piano: {
     icon: Piano,
@@ -147,6 +161,8 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
   onStartSeparation,
   activeResult,
   onClearResult,
+  onOpenLibrary,
+  savedProjectsCount,
   isProcessing,
   currentProgress,
   currentMessage,
@@ -157,7 +173,7 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
 
   // Step 1: Input selection
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [modelMode, setModelMode] = useState<'htdemucs_6s' | 'htdemucs'>('htdemucs_6s');
+  const [modelMode, setModelMode] = useState<StemModelMode>('htdemucs_6s');
 
   // Step 2: Multi-track mixer state
   const [isLoadingAudio, setIsLoadingAudio] = useState<boolean>(false);
@@ -802,23 +818,38 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
                 Pemisah Instrumen & Multi-Track Mixer
               </h1>
               <p className="text-xs md:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-                Pecah lagu MP3/WAV menjadi Vokal, Piano, Gitar, Bass, Drum & Other, lalu atur volume, mute, atau solo secara real-time.
+                Pecah lagu MP3/WAV menjadi Vokal, Piano, Gitar, Bass, Drum & Other, deteksi Chord + Key + BPM otomatis, lalu atur mixer secara real-time.
               </p>
             </div>
           </div>
 
-          {activeResult && !isProcessing && (
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => {
-                stopPlayback();
-                onClearResult();
-                setSelectedFile(null);
-              }}
-              className="px-3.5 py-2 rounded-xl border border-black/[0.08] dark:border-white/[0.1] text-xs font-medium text-slate-600 dark:text-neutral-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.04] transition flex items-center gap-1.5 cursor-pointer"
+              onClick={onOpenLibrary}
+              className="px-3.5 py-2 rounded-xl border border-indigo-500/25 bg-indigo-500/8 hover:bg-indigo-500/15 text-xs font-semibold text-indigo-600 dark:text-indigo-400 transition flex items-center gap-1.5 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Proses Lagu Baru
+              <Library className="w-3.5 h-3.5" />
+              <span>Koleksi Project</span>
+              {savedProjectsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-md bg-indigo-500 text-white text-[10px] font-bold">
+                  {savedProjectsCount}
+                </span>
+              )}
             </button>
-          )}
+
+            {activeResult && !isProcessing && (
+              <button
+                onClick={() => {
+                  stopPlayback();
+                  onClearResult();
+                  setSelectedFile(null);
+                }}
+                className="px-3.5 py-2 rounded-xl border border-black/[0.08] dark:border-white/[0.1] text-xs font-medium text-slate-600 dark:text-neutral-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.04] transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Proses Lagu Baru
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -971,55 +1002,81 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
                 </h2>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div
                   onClick={() => setModelMode('htdemucs_6s')}
-                  className={`p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3.5 ${
+                  className={`p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3 ${
                     modelMode === 'htdemucs_6s'
                       ? 'bg-violet-50/70 dark:bg-violet-950/40 border-violet-500 dark:border-violet-500 shadow-xs'
                       : 'bg-white/80 dark:bg-neutral-800/70 border-black/[0.06] dark:border-white/[0.08] hover:border-violet-300'
                   }`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-                    <Layers className="w-5 h-5" />
+                  <div className="w-9 h-9 rounded-xl bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                    <Layers className="w-4.5 h-4.5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                        6 Instrumen Lengkap (6-Stem)
+                        6 Instrumen Lengkap
                       </span>
                       <span className="text-[9px] bg-violet-500 text-white px-1.5 py-0.2 rounded-md font-semibold">
-                        Rekomendasi
+                        Ngulik Band
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Memisahkan <strong>Vokal, Piano, Gitar, Bass, Drum, dan Other</strong> secara terpisah. Ideal untuk latihan band, musik gereja, dan minus-one.
+                      Pecah <strong>Vokal, Piano, Gitar, Bass, Drum & Other</strong> + deteksi chord lengkap.
                     </p>
                   </div>
                 </div>
 
                 <div
                   onClick={() => setModelMode('htdemucs')}
-                  className={`p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3.5 ${
+                  className={`p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3 ${
                     modelMode === 'htdemucs'
-                      ? 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-500 dark:border-blue-500 shadow-xs'
-                      : 'bg-white/80 dark:bg-neutral-800/70 border-black/[0.06] dark:border-white/[0.08] hover:border-blue-300'
+                      ? 'bg-sky-50/70 dark:bg-sky-950/40 border-sky-500 dark:border-sky-500 shadow-xs'
+                      : 'bg-white/80 dark:bg-neutral-800/70 border-black/[0.06] dark:border-white/[0.08] hover:border-sky-300'
                   }`}
                 >
-                  <div className="w-10 h-10 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                    <Zap className="w-5 h-5" />
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                    <Zap className="w-4.5 h-4.5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                        4 Instrumen Cepat (4-Stem)
+                        4 Instrumen Band
                       </span>
-                      <span className="text-[9px] bg-blue-500 text-white px-1.5 py-0.2 rounded-md font-semibold">
-                        Karaoke Cepat
+                      <span className="text-[9px] bg-sky-500 text-white px-1.5 py-0.2 rounded-md font-semibold">
+                        Cepat
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Memisahkan <strong>Vokal, Drum, Bass, dan Instrumen Lainnya</strong>. Lebih cepat untuk membuat backing track karaoke.
+                      Pecah <strong>Vokal, Drum, Bass & Instrumen Lainnya</strong> dengan cepat dan rapi.
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  onClick={() => setModelMode('htdemucs_2s')}
+                  className={`p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3 ${
+                    modelMode === 'htdemucs_2s'
+                      ? 'bg-rose-50/70 dark:bg-rose-950/40 border-rose-500 dark:border-rose-500 shadow-xs'
+                      : 'bg-white/80 dark:bg-neutral-800/70 border-black/[0.06] dark:border-white/[0.08] hover:border-rose-300'
+                  }`}
+                >
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <Mic className="w-4.5 h-4.5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                        Vokal & Musik (2 Track)
+                      </span>
+                      <span className="text-[9px] bg-rose-500 text-white px-1.5 py-0.2 rounded-md font-semibold">
+                        Karaoke
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Hanya <strong>Vokal</strong> & <strong>Musik (Instrumental)</strong>. Ringan, hemat ruang, cocok buat karaoke pribadi + chord!
                     </p>
                   </div>
                 </div>
@@ -1075,6 +1132,10 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
                     <span>•</span>
                     <span className="text-violet-600 dark:text-violet-400 font-medium">
                       {activeResult.device_used}
+                    </span>
+                    <span>•</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                      Tersimpan di Koleksi
                     </span>
                   </div>
                 </div>
@@ -1245,6 +1306,18 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
               <RefreshCw className="w-4 h-4 animate-spin text-violet-500" />
               <span>Memuat semua track instrumen ke mesin Multi-Track Player...</span>
             </div>
+          )}
+
+          {/* AI Chord, Key, BPM, Transpose/Capo & Piano/Guitar Diagram Panel */}
+          {activeResult.chord_analysis && (
+            <ChordStudioPanel
+              songTitle={activeResult.title}
+              analysis={activeResult.chord_analysis}
+              duration={duration || activeResult.duration}
+              currentTime={currentTime}
+              isPlaying={isPlaying}
+              onSeek={seekTo}
+            />
           )}
 
           {/* Multi-Track Mixer Channel Strips */}

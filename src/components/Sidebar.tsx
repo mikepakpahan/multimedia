@@ -11,6 +11,7 @@ import {
   Wand2,
   Subtitles,
   AudioLines,
+  Library,
 } from 'lucide-react';
 import { YouTubeIcon } from './icons/YouTubeIcon';
 import { TabType, EngineStatus } from '../types';
@@ -21,6 +22,7 @@ interface SidebarProps {
   engineStatus?: EngineStatus | null;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
+  savedProjectsCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -28,6 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setActiveTab,
   isCollapsed,
   onToggleCollapse,
+  savedProjectsCount = 0,
 }) => {
   const sections = [
     {
@@ -71,12 +74,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: Music,
           color: 'text-purple-500',
         },
+      ],
+    },
+    {
+      title: 'AI MUSIK & CHORD',
+      items: [
         {
           id: 'stems' as TabType,
-          label: 'Pemisah Instrumen',
+          label: 'Pemisah & Mixer',
           icon: AudioLines,
-          badge: 'AI Mixer',
+          badge: 'AI',
           color: 'text-violet-500',
+        },
+        {
+          id: 'stem_library' as TabType,
+          label: 'Koleksi Project',
+          icon: Library,
+          badge: savedProjectsCount > 0 ? String(savedProjectsCount) : undefined,
+          color: 'text-indigo-500',
         },
       ],
     },

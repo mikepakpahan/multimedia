@@ -25,3 +25,5 @@ dist-ssr
 
 # Bundled binaries for local installer packaging (exceeds GitHub 100MB limit)
 src-tauri/binaries/
+__pycache__/
+*.pyc

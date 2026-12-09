@@ -1,4 +1,6 @@
-export type TabType = 'dashboard' | 'youtube' | 'video' | 'audio' | 'stems' | 'transcribe' | 'image' | 'bgremover' | 'pdf' | 'settings';
+export type TabType = 'dashboard' | 'youtube' | 'video' | 'audio' | 'stems' | 'stem_library' | 'transcribe' | 'image' | 'bgremover' | 'pdf' | 'settings';
+
+export type StemModelMode = 'htdemucs_6s' | 'htdemucs' | 'htdemucs_2s';
 
 export interface EngineStatus {
   ffmpeg_installed: boolean;
@@ -80,6 +82,27 @@ export interface StemTrackInfo {
   peaks: number[];
 }
 
+export interface ChordSegment {
+  start: number;
+  end: number;
+  chord: string;
+  root: string;
+  quality: string;
+  bass: string | null;
+  root_pc: number;
+  bass_pc: number | null;
+}
+
+export interface ChordAnalysis {
+  bpm: number;
+  key: string;
+  key_root: number;
+  key_mode: string;
+  prefer_flats: boolean;
+  beats?: number[];
+  chords: ChordSegment[];
+}
+
 export interface StemSeparationResult {
   task_id: string;
   title: string;
@@ -90,4 +113,21 @@ export interface StemSeparationResult {
   duration: number;
   sample_rate: number;
   stems: StemTrackInfo[];
+  chord_analysis?: ChordAnalysis | null;
+  created_at?: number;
+}
+
+export interface StemProjectSummary {
+  id: string;
+  title: string;
+  model: string;
+  stem_count: number;
+  stem_labels: string[];
+  duration: number;
+  key: string | null;
+  bpm: number | null;
+  device_used: string;
+  created_at: number;
+  size_bytes: number;
+  session_dir: string;
 }

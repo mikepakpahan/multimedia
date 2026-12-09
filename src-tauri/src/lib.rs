@@ -108,7 +108,12 @@ pub fn run() {
             stem_separator::read_audio_binary,
             stem_separator::export_stem_mix,
             stem_separator::export_single_stem,
-            stem_separator::export_all_stems
+            stem_separator::export_all_stems,
+            stem_separator::save_chord_sheet,
+            stem_separator::list_stem_projects,
+            stem_separator::load_stem_project,
+            stem_separator::delete_stem_project,
+            stem_separator::rename_stem_project
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,11 +1,13 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use crate::utils::{find_executable, TaskProgressPayload};
 
 const STEM_SCRIPT_CONTENT: &str = include_str!("../scripts/stem_separator.py");
+const CHORD_SCRIPT_CONTENT: &str = include_str!("../scripts/chord_detector.py");
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StemEngineStatus {
@@ -22,6 +24,32 @@ pub struct StemTrackInfo {
     pub label: String,
     pub file_path: String,
     pub peaks: Vec<f32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ChordSegment {
+    pub start: f64,
+    pub end: f64,
+    pub chord: String,
+    pub root: String,
+    pub quality: String,
+    pub bass: Option<String>,
+    pub root_pc: i32,
+    pub bass_pc: Option<i32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ChordAnalysisPayload {
+    pub bpm: u32,
+    pub key: String,
+    pub key_root: i32,
+    pub key_mode: String,
+    #[serde(default)]
+    pub prefer_flats: bool,
+    #[serde(default)]
+    pub beats: Vec<f64>,
+    #[serde(default)]
+    pub chords: Vec<ChordSegment>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -44,6 +72,93 @@ pub struct StemSeparationResultPayload {
     pub sample_rate: u32,
     #[serde(default)]
     pub stems: Vec<StemTrackInfo>,
+    #[serde(default)]
+    pub chord_analysis: Option<ChordAnalysisPayload>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct StemProjectSummary {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub stem_count: usize,
+    pub stem_labels: Vec<String>,
+    pub duration: f64,
+    pub key: Option<String>,
+    pub bpm: Option<u32>,
+    pub device_used: String,
+    pub created_at: u64,
+    pub size_bytes: u64,
+    pub session_dir: String,
+}
+
+fn get_stem_projects_root() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("MultiMediaStudio").join("stem_projects");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
+
+fn build_project_summary(payload: &StemSeparationResultPayload, project_dir: &Path) -> StemProjectSummary {
+    let id = if !payload.task_id.is_empty() {
+        payload.task_id.clone()
+    } else {
+        project_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("project")
+            .to_string()
+    };
+
+    let (key, bpm) = match &payload.chord_analysis {
+        Some(ca) => (Some(ca.key.clone()), Some(ca.bpm)),
+        None => (None, None),
+    };
+
+    StemProjectSummary {
+        id,
+        title: payload.title.clone(),
+        model: payload.model.clone(),
+        stem_count: payload.stems.len(),
+        stem_labels: payload.stems.iter().map(|s| s.label.clone()).collect(),
+        duration: payload.duration,
+        key,
+        bpm,
+        device_used: payload.device_used.clone(),
+        created_at: payload.created_at,
+        size_bytes: dir_size_bytes(project_dir),
+        session_dir: project_dir.to_string_lossy().to_string(),
+    }
+}
+
+fn validate_project_id(project_id: &str) -> Result<(), String> {
+    if project_id.is_empty()
+        || project_id.contains("..")
+        || project_id.contains('/')
+        || project_id.contains('\\')
+    {
+        return Err("ID project tidak valid.".to_string());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -72,8 +187,11 @@ fn get_or_create_stem_script() -> Result<PathBuf, String> {
     let temp_dir = std::env::temp_dir().join("multimedia_studio");
     let _ = std::fs::create_dir_all(&temp_dir);
     let script_path = temp_dir.join("stem_separator.py");
+    let chord_script_path = temp_dir.join("chord_detector.py");
     std::fs::write(&script_path, STEM_SCRIPT_CONTENT)
         .map_err(|e| format!("Gagal menulis script Stem Separator: {}", e))?;
+    std::fs::write(&chord_script_path, CHORD_SCRIPT_CONTENT)
+        .map_err(|e| format!("Gagal menulis script Chord Detector: {}", e))?;
 
     Ok(script_path)
 }
@@ -141,13 +259,10 @@ pub fn start_stem_separation(
 
     let script_path = get_or_create_stem_script()?;
 
-    // Clean dedicated temp session directory for separated stems
-    let session_dir = std::env::temp_dir()
-        .join("multimedia_studio")
-        .join("stems")
-        .join(&task_id);
+    // Permanent local library directory for saved stem projects
+    let session_dir = get_stem_projects_root().join(&task_id);
     std::fs::create_dir_all(&session_dir)
-        .map_err(|e| format!("Gagal membuat folder sesi stem: {}", e))?;
+        .map_err(|e| format!("Gagal membuat folder project stem: {}", e))?;
 
     let app_handle = app.clone();
     let task_id_clone = task_id.clone();
@@ -262,6 +377,18 @@ pub fn start_stem_separation(
                 Ok(mut parsed) => {
                     if parsed.task_id.is_empty() {
                         parsed.task_id = task_id_clone.clone();
+                    }
+                    if parsed.created_at == 0 {
+                        parsed.created_at = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                    }
+
+                    // Persist project metadata to project.json for instant reload later
+                    let project_meta_path = Path::new(&parsed.session_dir).join("project.json");
+                    if let Ok(pretty_json) = serde_json::to_string_pretty(&parsed) {
+                        let _ = std::fs::write(&project_meta_path, pretty_json);
                     }
 
                     let session_path = parsed.session_dir.clone();
@@ -526,4 +653,99 @@ pub fn export_all_stems(
     }
 
     Ok(target_dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn save_chord_sheet(content: String, output_path: String) -> Result<String, String> {
+    if let Some(parent) = Path::new(&output_path).parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat folder tujuan: {}", e))?;
+    }
+    std::fs::write(&output_path, content)
+        .map_err(|e| format!("Gagal menyimpan chord sheet: {}", e))?;
+    Ok(output_path)
+}
+
+#[tauri::command]
+pub fn list_stem_projects() -> Result<Vec<StemProjectSummary>, String> {
+    let root = get_stem_projects_root();
+    let mut projects: Vec<StemProjectSummary> = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let meta_path = dir_path.join("project.json");
+            if !meta_path.exists() {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+                if let Ok(payload) = serde_json::from_str::<StemSeparationResultPayload>(&raw) {
+                    // Verify at least one stem WAV file still exists on disk
+                    let has_audio = payload.stems.iter().any(|s| Path::new(&s.file_path).exists());
+                    if has_audio {
+                        projects.push(build_project_summary(&payload, &dir_path));
+                    }
+                }
+            }
+        }
+    }
+
+    // Sort newest first
+    projects.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(projects)
+}
+
+#[tauri::command]
+pub fn load_stem_project(project_id: String) -> Result<StemSeparationResultPayload, String> {
+    validate_project_id(&project_id)?;
+    let dir_path = get_stem_projects_root().join(&project_id);
+    let meta_path = dir_path.join("project.json");
+    if !meta_path.exists() {
+        return Err("Data project lagu tidak ditemukan.".to_string());
+    }
+    let raw = std::fs::read_to_string(&meta_path)
+        .map_err(|e| format!("Gagal membaca project.json: {}", e))?;
+    let parsed = serde_json::from_str::<StemSeparationResultPayload>(&raw)
+        .map_err(|e| format!("Format project rusak: {}", e))?;
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub fn delete_stem_project(project_id: String) -> Result<(), String> {
+    validate_project_id(&project_id)?;
+    let dir_path = get_stem_projects_root().join(&project_id);
+    if dir_path.exists() {
+        std::fs::remove_dir_all(&dir_path)
+            .map_err(|e| format!("Gagal menghapus folder project: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rename_stem_project(project_id: String, new_title: String) -> Result<StemProjectSummary, String> {
+    validate_project_id(&project_id)?;
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() {
+        return Err("Nama project tidak boleh kosong.".to_string());
+    }
+    let dir_path = get_stem_projects_root().join(&project_id);
+    let meta_path = dir_path.join("project.json");
+    if !meta_path.exists() {
+        return Err("Data project lagu tidak ditemukan.".to_string());
+    }
+    let raw = std::fs::read_to_string(&meta_path)
+        .map_err(|e| format!("Gagal membaca project.json: {}", e))?;
+    let mut parsed = serde_json::from_str::<StemSeparationResultPayload>(&raw)
+        .map_err(|e| format!("Format project rusak: {}", e))?;
+    parsed.title = trimmed.to_string();
+
+    let updated = serde_json::to_string_pretty(&parsed)
+        .map_err(|e| format!("Gagal menyimpan perubahan nama project: {}", e))?;
+    std::fs::write(&meta_path, updated)
+        .map_err(|e| format!("Gagal menulis project.json: {}", e))?;
+
+    Ok(build_project_summary(&parsed, &dir_path))
 }

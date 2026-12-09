@@ -28,6 +28,7 @@ if sys.platform == "win32":
 
 STEM_LABELS_ID = {
     "vocals": "Vokal",
+    "instrumental": "Musik (Instrumental)",
     "piano": "Piano",
     "guitar": "Gitar",
     "bass": "Bass",
@@ -35,7 +36,7 @@ STEM_LABELS_ID = {
     "other": "Lainnya (Other)",
 }
 
-STEM_ORDER = ["vocals", "piano", "guitar", "bass", "drums", "other"]
+STEM_ORDER = ["vocals", "instrumental", "piano", "guitar", "bass", "drums", "other"]
 
 
 def emit_progress(pct: float, msg: str):
@@ -220,8 +221,12 @@ def separate_audio(args):
         device = "cpu"
         device_label = "CPU"
 
-    emit_progress(10, f"Memuat model AI {args.model} di {device_label}...")
-    model = get_model(args.model)
+    two_stems_mode = args.model == "htdemucs_2s"
+    demucs_model_name = "htdemucs" if two_stems_mode else args.model
+    mode_desc = "Vokal & Musik (2-Stem)" if two_stems_mode else args.model
+
+    emit_progress(10, f"Memuat model AI {mode_desc} di {device_label}...")
+    model = get_model(demucs_model_name)
     model.eval()
     sample_rate = getattr(model, "samplerate", 44100)
 
@@ -289,28 +294,81 @@ def separate_audio(args):
 
     stem_names = list(model.sources)
     stems_map = {}
-    for idx, stem_name in enumerate(stem_names):
-        stem_audio = np.clip(sources_np[idx], -1.0, 1.0)
-        out_wav_path = os.path.join(args.output_dir, f"{stem_name}.wav")
-        sf.write(out_wav_path, stem_audio.T, sr, subtype="PCM_16")
-        peaks = compute_waveform_peaks(stem_audio, num_bars=180)
-        stems_map[stem_name] = {
-            "id": stem_name,
-            "name": stem_name,
-            "label": STEM_LABELS_ID.get(stem_name, stem_name.capitalize()),
-            "file_path": os.path.abspath(out_wav_path),
-            "peaks": peaks,
-        }
-        pct = 88.0 + ((idx + 1) / len(stem_names)) * 10.0
-        emit_progress(pct, f"Menyimpan track {STEM_LABELS_ID.get(stem_name, stem_name)}...")
+    temp_chord_files = []
+    chord_stem_paths = {}
 
-    # Order stems nicely for the mixer UI (Vocals, Piano, Guitar, Bass, Drums, Other)
+    if two_stems_mode and "vocals" in stem_names:
+        vocals_idx = stem_names.index("vocals")
+        vocals_audio = np.clip(sources_np[vocals_idx], -1.0, 1.0)
+        inst_sum = np.zeros_like(vocals_audio)
+        for idx, s_name in enumerate(stem_names):
+            if idx != vocals_idx:
+                inst_sum += sources_np[idx]
+                # Write temporary stem for high-accuracy bass/harmonic chord detection
+                if s_name in ("bass", "other", "drums"):
+                    tf_path = os.path.join(args.output_dir, f"_tmp_chord_{s_name}.wav")
+                    sf.write(tf_path, np.clip(sources_np[idx], -1.0, 1.0).T, sr, subtype="PCM_16")
+                    chord_stem_paths[s_name] = tf_path
+                    temp_chord_files.append(tf_path)
+        inst_audio = np.clip(inst_sum, -1.0, 1.0)
+
+        for step_i, (s_id, s_audio) in enumerate([("vocals", vocals_audio), ("instrumental", inst_audio)]):
+            out_wav_path = os.path.join(args.output_dir, f"{s_id}.wav")
+            sf.write(out_wav_path, s_audio.T, sr, subtype="PCM_16")
+            peaks = compute_waveform_peaks(s_audio, num_bars=180)
+            stems_map[s_id] = {
+                "id": s_id,
+                "name": s_id,
+                "label": STEM_LABELS_ID.get(s_id, s_id.capitalize()),
+                "file_path": os.path.abspath(out_wav_path),
+                "peaks": peaks,
+            }
+            pct = 86.0 + ((step_i + 1) / 2.0) * 8.0
+            emit_progress(pct, f"Menyimpan track {STEM_LABELS_ID.get(s_id, s_id)}...")
+    else:
+        for idx, stem_name in enumerate(stem_names):
+            stem_audio = np.clip(sources_np[idx], -1.0, 1.0)
+            out_wav_path = os.path.join(args.output_dir, f"{stem_name}.wav")
+            sf.write(out_wav_path, stem_audio.T, sr, subtype="PCM_16")
+            peaks = compute_waveform_peaks(stem_audio, num_bars=180)
+            stems_map[stem_name] = {
+                "id": stem_name,
+                "name": stem_name,
+                "label": STEM_LABELS_ID.get(stem_name, stem_name.capitalize()),
+                "file_path": os.path.abspath(out_wav_path),
+                "peaks": peaks,
+            }
+            chord_stem_paths[stem_name] = os.path.abspath(out_wav_path)
+            pct = 86.0 + ((idx + 1) / len(stem_names)) * 8.0
+            emit_progress(pct, f"Menyimpan track {STEM_LABELS_ID.get(stem_name, stem_name)}...")
+
+    # Order stems nicely for the mixer UI
     ordered_stems = []
     for key in STEM_ORDER:
         if key in stems_map:
             ordered_stems.append(stems_map.pop(key))
     for remaining in stems_map.values():
         ordered_stems.append(remaining)
+
+    # AI Chord, Key & BPM Detection using separated harmonic + bass stems
+    chord_analysis = None
+    try:
+        emit_progress(95, "Mendeteksi Chord, Nada Dasar (Key), dan Tempo (BPM) dengan AI...")
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from chord_detector import analyze_chords_from_stems
+
+        chord_analysis = analyze_chords_from_stems(chord_stem_paths, duration=duration)
+    except Exception as chord_err:
+        print(f"WARN: Chord detection skipped: {chord_err}", file=sys.stderr, flush=True)
+    finally:
+        for tf_path in temp_chord_files:
+            try:
+                if os.path.exists(tf_path):
+                    os.remove(tf_path)
+            except Exception:
+                pass
 
     result = {
         "task_id": args.task_id or "",
@@ -322,6 +380,7 @@ def separate_audio(args):
         "duration": round(duration, 2),
         "sample_rate": int(sr),
         "stems": ordered_stems,
+        "chord_analysis": chord_analysis,
     }
 
     emit_progress(100, "Pemisahan instrumen selesai!")
