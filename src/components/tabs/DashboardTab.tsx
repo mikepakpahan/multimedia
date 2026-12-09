@@ -10,6 +10,7 @@ import {
   Music,
   Wand2,
   Subtitles,
+  AudioLines,
 } from 'lucide-react';
 import { YouTubeIcon } from '../icons/YouTubeIcon';
 import { TabType } from '../../types';
@@ -91,6 +92,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       accent: 'from-amber-500/10 to-amber-500/5 text-amber-500 border-amber-500/20',
       tag: 'Format Rapi',
       tagColor: 'bg-amber-500 text-white',
+    },
+    {
+      title: 'Pemisah Instrumen & Mixer',
+      desc: 'Pecah lagu jadi Vokal, Piano, Gitar, Bass & Drum, lalu atur volume, mute/solo di Multi-Track Mixer.',
+      tab: 'stems' as TabType,
+      icon: AudioLines,
+      accent: 'from-violet-500/10 to-violet-500/5 text-violet-500 border-violet-500/20',
+      tag: 'AI Mixer Baru',
+      tagColor: 'bg-violet-500 text-white',
     },
     {
       title: 'Transkrip Video & YouTube',

@@ -4,6 +4,7 @@ pub mod media_converter;
 pub mod image_studio;
 pub mod pdf_suite;
 pub mod transcriber;
+pub mod stem_separator;
 
 use std::path::Path;
 use std::process::Command;
@@ -101,7 +102,18 @@ pub fn run() {
             pdf_suite::start_pdf_compress,
             pdf_suite::start_pdf_merge,
             transcriber::start_transcription,
-            transcriber::save_transcription_file
+            transcriber::save_transcription_file,
+            stem_separator::check_stem_engine,
+            stem_separator::start_stem_separation,
+            stem_separator::read_audio_binary,
+            stem_separator::export_stem_mix,
+            stem_separator::export_single_stem,
+            stem_separator::export_all_stems,
+            stem_separator::save_chord_sheet,
+            stem_separator::list_stem_projects,
+            stem_separator::load_stem_project,
+            stem_separator::delete_stem_project,
+            stem_separator::rename_stem_project
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
