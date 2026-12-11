@@ -27,6 +27,9 @@ interface ChordStudioPanelProps {
   currentTime: number;
   isPlaying: boolean;
   onSeek: (timeSec: number) => void;
+  onScrubStart?: () => void;
+  onScrubMove?: (timeSec: number) => void;
+  onScrubEnd?: (timeSec: number) => void;
 }
 
 const NOTES_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -481,6 +484,9 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
   currentTime,
   isPlaying,
   onSeek,
+  onScrubStart,
+  onScrubMove,
+  onScrubEnd,
 }) => {
   const [transpose, setTranspose] = useState<number>(0);
   const [capo, setCapo] = useState<number>(0);
@@ -489,9 +495,22 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
   const [savedChordPath, setSavedChordPath] = useState<string | null>(null);
   const [pxPerSec, setPxPerSec] = useState<number>(115); // DAW Timeline zoom (px/second)
   const [viewportWidth, setViewportWidth] = useState<number>(760);
+  const [isDraggingTimeline, setIsDraggingTimeline] = useState<boolean>(false);
 
   const dawViewportRef = useRef<HTMLDivElement | null>(null);
-  const isScrubbingRef = useRef<boolean>(false);
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startTime: number;
+    hasDragged: boolean;
+    lastTargetTime: number;
+  }>({
+    active: false,
+    startX: 0,
+    startTime: 0,
+    hasDragged: false,
+    lastTargetTime: 0,
+  });
 
   // Measure DAW viewport width responsively & support Shift+Wheel / Horizontal Wheel scrubbing
   useEffect(() => {
@@ -605,14 +624,77 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
   const trackTotalWidth = Math.max(viewportWidth, Math.ceil((totalDuration + 4) * pxPerSec));
   const translateX = anchorX - currentTime * pxPerSec;
 
-  // Click / drag on DAW timeline -> seek directly to exact beat/timestamp
-  const seekFromPointerX = (clientX: number) => {
-    const el = dawViewportRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const xInViewport = clientX - rect.left;
-    const targetSec = currentTime + (xInViewport - anchorX) / pxPerSec;
-    onSeek(Math.max(0, Math.min(totalDuration, targetSec)));
+  // Natural 1:1 Grab-and-Drag Panning (like sliding a DAW timeline / tape reel) + Click-to-Jump
+  const handleDawPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startTime: currentTime,
+      hasDragged: false,
+      lastTargetTime: currentTime,
+    };
+    setIsDraggingTimeline(true);
+    onScrubStart?.();
+  };
+
+  const handleDawPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st.active) return;
+
+    const dx = e.clientX - st.startX;
+    if (!st.hasDragged && Math.abs(dx) > 4) {
+      st.hasDragged = true;
+    }
+
+    if (st.hasDragged) {
+      // Dragging left (dx < 0) pulls future chords toward the playhead (time moves forward)
+      // Dragging right (dx > 0) pulls past chords toward the playhead (time rewinds)
+      const nextSec = Math.max(0, Math.min(totalDuration, st.startTime - dx / pxPerSec));
+      st.lastTargetTime = nextSec;
+      if (onScrubMove) {
+        onScrubMove(nextSec);
+      } else {
+        onSeek(nextSec);
+      }
+    }
+  };
+
+  const finishDawDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const st = dragStateRef.current;
+    if (!st.active) return;
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {}
+
+    st.active = false;
+    setIsDraggingTimeline(false);
+
+    if (!cancelled && !st.hasDragged) {
+      // Quick click without dragging -> jump straight to the clicked chord/beat
+      const rect = e.currentTarget.getBoundingClientRect();
+      const xInViewport = e.clientX - rect.left;
+      const clickedSec = Math.max(
+        0,
+        Math.min(totalDuration, st.startTime + (xInViewport - anchorX) / pxPerSec)
+      );
+      if (onScrubEnd) {
+        onScrubEnd(clickedSec);
+      } else {
+        onSeek(clickedSec);
+      }
+    } else {
+      // Finished dragging -> commit exact dragged timestamp and resume if previously playing
+      if (onScrubEnd) {
+        onScrubEnd(st.lastTargetTime);
+      } else {
+        onSeek(st.lastTargetTime);
+      }
+    }
   };
 
   // Memoize DAW beat lines & chord blocks so 60fps translate3d scrolling does ZERO DOM churn!
@@ -1082,7 +1164,7 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
 
           {/* DAW Timeline Zoom Controls */}
           <div className="flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-neutral-400">
-            <span className="hidden sm:inline">Klik / geser untuk lompat posisi</span>
+            <span className="hidden sm:inline">Tahan & seret kiri/kanan untuk geser • Klik untuk lompat</span>
             <div className="flex items-center gap-0.5 bg-black/[0.04] dark:bg-white/[0.06] p-0.5 rounded-xl border border-black/[0.05] dark:border-white/[0.06]">
               <button
                 onClick={() => setPxPerSec((p) => Math.max(60, p - 25))}
@@ -1108,22 +1190,13 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
         {/* DAW Viewport Container */}
         <div
           ref={dawViewportRef}
-          onMouseDown={(e) => {
-            isScrubbingRef.current = true;
-            seekFromPointerX(e.clientX);
-          }}
-          onMouseMove={(e) => {
-            if (isScrubbingRef.current) {
-              seekFromPointerX(e.clientX);
-            }
-          }}
-          onMouseUp={() => {
-            isScrubbingRef.current = false;
-          }}
-          onMouseLeave={() => {
-            isScrubbingRef.current = false;
-          }}
-          className="relative h-[106px] w-full rounded-2xl overflow-hidden bg-slate-100/95 dark:bg-[#131316] border border-black/[0.08] dark:border-white/[0.1] shadow-inner cursor-ew-resize select-none"
+          onPointerDown={handleDawPointerDown}
+          onPointerMove={handleDawPointerMove}
+          onPointerUp={(e) => finishDawDrag(e, false)}
+          onPointerCancel={(e) => finishDawDrag(e, true)}
+          className={`relative h-[106px] w-full rounded-2xl overflow-hidden bg-slate-100/95 dark:bg-[#131316] border border-black/[0.08] dark:border-white/[0.1] shadow-inner select-none touch-none ${
+            isDraggingTimeline ? 'cursor-grabbing ring-2 ring-violet-500/40' : 'cursor-grab'
+          }`}
         >
           {/* Top Beat Ruler Background Strip */}
           <div className="pointer-events-none absolute top-0 left-0 right-0 h-7 bg-slate-200/70 dark:bg-white/[0.04] border-b border-black/[0.07] dark:border-white/[0.08]" />
@@ -1175,6 +1248,37 @@ export const ChordStudioPanel: React.FC<ChordStudioPanelProps> = ({
 
           {/* Right Edge Fade Hint */}
           <div className="pointer-events-none absolute top-0 bottom-0 right-0 w-10 bg-gradient-to-l from-slate-100/90 dark:from-[#131316]/90 to-transparent z-20" />
+        </div>
+
+        {/* Quick Keyboard & Drag Shortcut Hints */}
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[10px] text-slate-500 dark:text-neutral-400 pt-0.5">
+          <span className="flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.08] font-mono font-bold text-slate-700 dark:text-neutral-200">
+              Spasi
+            </kbd>
+            <span>/</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.08] font-mono font-bold text-slate-700 dark:text-neutral-200">
+              Media Key
+            </kbd>
+            <span>Play / Pause</span>
+          </span>
+          <span className="text-slate-300 dark:text-neutral-600 hidden sm:inline">•</span>
+          <span className="flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.08] font-mono font-bold text-slate-700 dark:text-neutral-200">
+              ←
+            </kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.08] font-mono font-bold text-slate-700 dark:text-neutral-200">
+              →
+            </kbd>
+            <span>Mundur / Maju 5 dtk</span>
+          </span>
+          <span className="text-slate-300 dark:text-neutral-600 hidden sm:inline">•</span>
+          <span className="flex items-center gap-1">
+            <kbd className="px-1.5 py-0.5 rounded bg-black/[0.06] dark:bg-white/[0.08] font-mono font-bold text-slate-700 dark:text-neutral-200">
+              Drag Kiri/Kanan
+            </kbd>
+            <span>Geser Timeline Chord</span>
+          </span>
         </div>
       </div>
 
