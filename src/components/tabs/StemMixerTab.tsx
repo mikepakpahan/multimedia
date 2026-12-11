@@ -224,6 +224,8 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
   const soloedRef = useRef<Record<string, boolean>>({});
   const masterVolRef = useRef<number>(1.0);
   const masterMutedRef = useRef<boolean>(false);
+  // Silent audio keeper so Windows Media Keys (keyboard/headset Play-Pause) bind via Media Session API
+  const smtcAudioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
     isLoopingRef.current = isLooping;
@@ -443,11 +445,38 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
   useEffect(() => {
     return () => {
       stopAllSources();
+      if (smtcAudioRef.current) {
+        smtcAudioRef.current.pause();
+        smtcAudioRef.current = null;
+      }
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
     };
   }, [stopAllSources]);
+
+  // Keep silent <audio> synced with Web Audio playback so OS Media Keys (Play/Pause on keyboard & headset) work reliably
+  useEffect(() => {
+    if (!isAudioReady) return;
+    if (!smtcAudioRef.current) {
+      // Minimal valid 0.25s silent 8kHz mono PCM WAV data URL
+      const silentWav =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      const el = new Audio(silentWav);
+      el.loop = true;
+      el.volume = 0.001;
+      smtcAudioRef.current = el;
+    }
+    const el = smtcAudioRef.current;
+    if (isPlaying) {
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    }
+  }, [isPlaying, isAudioReady]);
 
   // Sample-accurate multi-track playback start
   const startPlaybackAt = useCallback(
@@ -589,19 +618,137 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
     [isAudioReady, startPlaybackAt]
   );
 
-  // Spacebar shortcut for Play / Pause
+  // Smooth DAW drag-scrubbing callbacks (pauses audio while dragging, resumes cleanly on release)
+  const scrubWasPlayingRef = useRef<boolean>(false);
+
+  const handleTimelineScrubStart = useCallback(() => {
+    if (!isAudioReady) return;
+    scrubWasPlayingRef.current = isPlayingRef.current;
+    if (isPlayingRef.current) {
+      pausePlayback();
+    }
+  }, [isAudioReady, pausePlayback]);
+
+  const handleTimelineScrubMove = useCallback(
+    (targetSec: number) => {
+      if (!isAudioReady) return;
+      const clamped = Math.max(0, Math.min(durationRef.current, targetSec));
+      currentTimeRef.current = clamped;
+      setCurrentTime(clamped);
+    },
+    [isAudioReady]
+  );
+
+  const handleTimelineScrubEnd = useCallback(
+    (targetSec: number) => {
+      if (!isAudioReady) return;
+      const clamped = Math.max(0, Math.min(durationRef.current, targetSec));
+      currentTimeRef.current = clamped;
+      setCurrentTime(clamped);
+      if (scrubWasPlayingRef.current) {
+        scrubWasPlayingRef.current = false;
+        startPlaybackAt(clamped);
+      }
+    },
+    [isAudioReady, startPlaybackAt]
+  );
+
+  // Global Keyboard Shortcuts: Space / K / MediaPlayPause (Play-Pause), ArrowLeft/Right (±5s), Home/0 (Start)
   useEffect(() => {
     if (!isAudioReady) return;
+    const isTextInput = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+      if (el instanceof HTMLInputElement) {
+        return !['range', 'button', 'checkbox', 'radio'].includes(el.type);
+      }
+      return false;
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.code === 'Space' && !e.repeat) {
+      if (isTextInput(e.target)) return;
+
+      if ((e.code === 'Space' || e.key === 'MediaPlayPause' || (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.altKey)) && !e.repeat) {
         e.preventDefault();
+        // Blur focused button/range so Space never accidentally clicks Mute/Solo
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+          document.activeElement.blur();
+        }
         togglePlayPause();
+      } else if (e.key === 'ArrowLeft' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Allow native range arrow adjustment only if a volume slider is actively focused;
+        // otherwise always jump backward 5s (Shift = 10s)
+        if (e.target instanceof HTMLInputElement && e.target.type === 'range') {
+          e.target.blur();
+        }
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 5;
+        seekTo(currentTimeRef.current - step);
+      } else if (e.key === 'ArrowRight' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.target instanceof HTMLInputElement && e.target.type === 'range') {
+          e.target.blur();
+        }
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 5;
+        seekTo(currentTimeRef.current + step);
+      } else if ((e.key === 'Home' || (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey)) && !e.repeat) {
+        e.preventDefault();
+        seekTo(0);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAudioReady, togglePlayPause]);
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isAudioReady, togglePlayPause, seekTo]);
+
+  // Hardware Media Keys & OS Media Session API (Keyboard Play/Pause & Headset controls)
+  useEffect(() => {
+    if (!isAudioReady || !activeResult || !('mediaSession' in navigator)) return;
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: activeResult.title,
+        artist: 'MultiMedia Studio • Multi-Track Mixer',
+      });
+
+      navigator.mediaSession.setActionHandler('play', () => {
+        if (!isPlayingRef.current) startPlaybackAt(currentTimeRef.current);
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        if (isPlayingRef.current) pausePlayback();
+      });
+      navigator.mediaSession.setActionHandler('stop', () => {
+        stopPlayback();
+      });
+      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+        seekTo(currentTimeRef.current - (details.seekOffset || 5));
+      });
+      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+        seekTo(currentTimeRef.current + (details.seekOffset || 5));
+      });
+      navigator.mediaSession.setActionHandler('previoustrack', () => {
+        seekTo(currentTimeRef.current - 5);
+      });
+      navigator.mediaSession.setActionHandler('nexttrack', () => {
+        seekTo(currentTimeRef.current + 5);
+      });
+    } catch {
+      // Ignore unsupported actions
+    }
+
+    return () => {
+      try {
+        navigator.mediaSession.setActionHandler('play', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+        navigator.mediaSession.setActionHandler('stop', null);
+        navigator.mediaSession.setActionHandler('seekbackward', null);
+        navigator.mediaSession.setActionHandler('seekforward', null);
+        navigator.mediaSession.setActionHandler('previoustrack', null);
+        navigator.mediaSession.setActionHandler('nexttrack', null);
+      } catch {}
+    };
+  }, [isAudioReady, activeResult, startPlaybackAt, pausePlayback, stopPlayback, seekTo]);
 
   // File selector
   const handleSelectAudioFile = async () => {
@@ -1183,21 +1330,22 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
 
             {/* Master Transport Controls & Timeline */}
             <div className="flex flex-col md:flex-row items-center gap-4 pt-3 border-t border-black/[0.05] dark:border-white/[0.06]">
-              {/* Play / Pause / Stop / Skip / Loop */}
+              {/* Play / Pause / Stop / Skip ±5s / Loop */}
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   onClick={() => seekTo(currentTime - 5)}
                   disabled={!isAudioReady}
-                  title="Mundur 5 detik"
-                  className="p-2 rounded-xl text-slate-600 dark:text-neutral-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                  title="Mundur 5 detik (Panah Kiri ←)"
+                  className="px-2.5 py-2 rounded-xl text-slate-600 dark:text-neutral-300 bg-black/[0.03] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.1] disabled:opacity-40 transition cursor-pointer flex items-center gap-1"
                 >
-                  <SkipBack className="w-4 h-4" />
+                  <SkipBack className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-mono font-bold">-5s</span>
                 </button>
 
                 <button
                   onClick={togglePlayPause}
                   disabled={!isAudioReady}
-                  title="Putar / Jeda (Spasi)"
+                  title="Putar / Jeda (Spasi / Tombol Media)"
                   className="w-11 h-11 rounded-2xl bg-violet-600 hover:bg-violet-700 disabled:opacity-40 text-white shadow-sm hover:shadow transition flex items-center justify-center cursor-pointer"
                 >
                   {isPlaying ? (
@@ -1208,21 +1356,22 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
                 </button>
 
                 <button
-                  onClick={stopPlayback}
+                  onClick={() => seekTo(currentTime + 5)}
                   disabled={!isAudioReady}
-                  title="Berhenti & Kembali ke Awal"
-                  className="p-2 rounded-xl text-slate-600 dark:text-neutral-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                  title="Maju 5 detik (Panah Kanan →)"
+                  className="px-2.5 py-2 rounded-xl text-slate-600 dark:text-neutral-300 bg-black/[0.03] dark:bg-white/[0.05] hover:bg-black/[0.07] dark:hover:bg-white/[0.1] disabled:opacity-40 transition cursor-pointer flex items-center gap-1"
                 >
-                  <Square className="w-4 h-4" />
+                  <span className="text-[11px] font-mono font-bold">+5s</span>
+                  <SkipForward className="w-3.5 h-3.5" />
                 </button>
 
                 <button
-                  onClick={() => seekTo(currentTime + 5)}
+                  onClick={stopPlayback}
                   disabled={!isAudioReady}
-                  title="Maju 5 detik"
+                  title="Berhenti & Kembali ke Awal (Home / 0)"
                   className="p-2 rounded-xl text-slate-600 dark:text-neutral-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
                 >
-                  <SkipForward className="w-4 h-4" />
+                  <Square className="w-4 h-4" />
                 </button>
 
                 <button
@@ -1317,6 +1466,9 @@ export const StemMixerTab: React.FC<StemMixerTabProps> = ({
               currentTime={currentTime}
               isPlaying={isPlaying}
               onSeek={seekTo}
+              onScrubStart={handleTimelineScrubStart}
+              onScrubMove={handleTimelineScrubMove}
+              onScrubEnd={handleTimelineScrubEnd}
             />
           )}
 
